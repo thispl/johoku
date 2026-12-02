@@ -23,83 +23,130 @@ from frappe.utils import nowdate
 class MissPunchApplication(Document):
     def on_submit(self):
         # frappe.db.set_value('Miss Punch Application',self.name,'approved_by',frappe.session.user)
-    # def on_update(self):
         if self.workflow_state == "Approved":
-            total_working_hr = self.validate()
-            total_working_hours = total_working_hr[0]['working_hours']
-            total_wh = self.validate()
-            total_work_hours = total_wh[0]['wh']
-            extra_hours = self.validate()
-            extra_hr = extra_hours[0]['extra_hours']
-            ot_hours = self.validate()
-            ot_hr = ot_hours[0]['overtime_hours']
-            att_doc = frappe.db.exists("Attendance",{"attendance_date":self.date,"employee":self.employee,"docstatus":["!=",2]})
-            if att_doc:
-                att = frappe.get_doc("Attendance",att_doc)
-            # att = frappe.get_doc('Attendance',self.attendance_marked)
-            # att.status = 'Present'
-            frappe.db.set_value("Attendance",att.name,'in_time',self.in_time)
-            frappe.db.set_value("Attendance",att.name,'out_time',self.out_time)
-            att.in_time = self.in_time
-            att.out_time = self.out_time
-            if not att.att_in_time:
-                frappe.db.set_value("Attendance",att.name,'att_in_time',self.in_time)
-                # att.att_in_time = self.in_time
-            if not att.att_out_time:
-                frappe.db.set_value("Attendance",att.name,'att_out_time',self.out_time)
-                # att.att_out_time = self.out_time
-            if not att.attended_shift:
-                frappe.db.set_value("Attendance",att.name,'attended_shift',self.shift)
-                # att.attended_shift = self.shift
-            # if not att.shift:
-            frappe.db.set_value("Attendance",att.name,'shift',self.shift)
-            # att.shift = self.shift
-            if self.in_time and self.out_time:
-                frappe.db.set_value("Attendance",att.name,'shift_status',self.shift)
-                # att.shift_status = self.shift
-            frappe.errprint(extra_hr)
-            frappe.db.set_value("Attendance",att.name,'working_total_hours',total_working_hours)
-            frappe.db.set_value("Attendance",att.name,'total_working_hours',total_work_hours)
-            frappe.db.set_value("Attendance",att.name,'extra_hours',extra_hr)
-            frappe.db.set_value("Attendance",att.name,'over_time_hours',ot_hr)
-            # att.working_total_hours = total_working_hours
-            # att.total_working_hours = total_work_hours
-            # att.extra_hours = extra_hr
-            # att.over_time_hours = ot_hr
-            if att.assigned_shift and att.attended_shift:
-                if att.assigned_shift == att.attended_shift:
-                    frappe.db.set_value("Attendance",att.name,'shift_matched_or_unmatched','Matched')
-                    # att.shift_matched_or_unmatched = 'Matched'
-                else:
-                    frappe.db.set_value("Attendance",att.name,'shift_matched_or_unmatched','Unmatched')
-                    # att.shift_matched_or_unmatched = 'Unmatched'  
-            frappe.db.set_value("Attendance",att.name,'miss_punch',self.name)
-            att.miss_punch = self.name
-            # att.save(ignore_permissions=True)
-            # frappe.db.commit()
-            # if att.in_time and att.out_time:
-            #     mark_wh_ot_with_employee(self.date,self.date,self.employee)
-            # else:
-            #     frappe.db.set_value("Attendance",att.name,'status','Absent')
-            if att.in_time and att.out_time:
-                mark_wh_ot_with_employee(self.date, self.date, self.employee)
+            self.apply_miss_punch_to_attendance()
 
+    def on_update_after_submit(self):
+        if self.workflow_state == "Approved":
+            self.apply_miss_punch_to_attendance()
+        elif self.workflow_state == "Rejected":
+            self.revert_miss_punch_from_attendance()
+
+    def revert_miss_punch_from_attendance(self):
+        att = frappe.db.exists('Attendance',{'attendance_date':self.date,'employee':self.employee,'docstatus':('!=',2)})
+        if not att:
+            return
+        if frappe.db.get_value('Attendance',att,'miss_punch') != self.name:
+            return
+        frappe.db.set_value('Attendance',att,'miss_punch','')
+        frappe.db.set_value('Attendance',att,'status','Absent')
+        frappe.db.set_value('Attendance',att,'working_total_hours',"00:00")
+        frappe.db.set_value('Attendance',att,'total_working_hours','0')
+        frappe.db.set_value('Attendance',att,'over_time_hours','0')
+        frappe.db.set_value('Attendance',att,'extra_hours','00:00')
+        if self.in_punch==1:
+            frappe.db.set_value('Attendance',att,'in_time',None)
+            frappe.db.set_value('Attendance',att,'att_in_time',None)
+        if self.out_punch==1:
+            frappe.db.set_value('Attendance',att,'out_time',None)
+            frappe.db.set_value('Attendance',att,'att_out_time',None)
+            if self.shift == '1':
+                mark_att_with_employee(self.date,self.date,self.employee)
             else:
-                frappe.db.set_value(
-                    "Attendance",
-                    att.name,
-                    "status",
-                    "Absent"
-                )
+                to_date = add_days(self.date,1)
+                mark_att_with_employee(self.date,to_date,self.employee)
+        frappe.db.commit()
 
-            # Refresh Attendance data
+    def apply_miss_punch_to_attendance(self):
+        total_working_hr = self.validate()
+        total_working_hours = total_working_hr[0]['working_hours']
+        total_wh = total_working_hr[0]['wh']
+        extra_hr = total_working_hr[0]['extra_hours']
+        ot_hr = total_working_hr[0]['overtime_hours']
+        att_doc = frappe.db.exists("Attendance",{"attendance_date":self.date,"employee":self.employee,"docstatus":["!=",2]})
+        if att_doc:
+            att = frappe.get_doc("Attendance",att_doc)
+        else:
+            att = frappe.new_doc("Attendance")
+            att.employee = self.employee
+            att.attendance_date = self.date
+            att.save(ignore_permissions=True)
             att.reload()
-            
-            is_unmatched = att.assigned_shift and att.attended_shift and att.assigned_shift != att.attended_shift
-            if is_unmatched:
-                frappe.db.set_value("Attendance",att.name,'status','Absent')
-                
-            mark_att_present_with_employee(self.date,self.date,self.employee)
+
+        frappe.db.set_value("Attendance",att.name,'in_time',self.in_time)
+        frappe.db.set_value("Attendance",att.name,'out_time',self.out_time)
+        att.in_time = self.in_time
+        att.out_time = self.out_time
+        frappe.db.set_value("Attendance",att.name,'att_in_time',self.in_time)
+        frappe.db.set_value("Attendance",att.name,'att_out_time',self.out_time)
+        frappe.db.set_value("Attendance",att.name,'attended_shift',self.shift)
+        frappe.db.set_value("Attendance",att.name,'shift',self.shift)
+        if self.in_time and self.out_time:
+            frappe.db.set_value("Attendance",att.name,'shift_status',self.shift)
+        if self.in_punch:
+            frappe.db.set_value("Attendance",att.name,'late_entry',0)
+            frappe.db.set_value("Attendance",att.name,'late_entry_time','00:00:00')
+        if self.out_punch:
+            frappe.db.set_value("Attendance",att.name,'early_exit',0)
+            frappe.db.set_value("Attendance",att.name,'early_out_time','00:00:00')
+
+        # Format working_total_hours nicely (e.g. "09:03")
+        try:
+            total_sec = int(total_working_hours.total_seconds())
+            twh_str = f"{total_sec // 3600:02d}:{(total_sec % 3600) // 60:02d}"
+        except Exception:
+            twh_str = str(total_working_hours)
+
+        frappe.db.set_value("Attendance",att.name,'working_total_hours',twh_str)
+        frappe.db.set_value("Attendance",att.name,'total_working_hours',total_wh)
+        frappe.db.set_value("Attendance",att.name,'extra_hours',extra_hr)
+        frappe.db.set_value("Attendance",att.name,'over_time_hours',ot_hr)
+
+        assigned_shift = att.assigned_shift or frappe.db.get_value("Shift Assignment", {"employee": self.employee, "start_date": self.date, "docstatus": 1}, "shift_type")
+        if assigned_shift:
+            frappe.db.set_value("Attendance", att.name, 'assigned_shift', assigned_shift)
+            if assigned_shift == self.shift:
+                frappe.db.set_value("Attendance", att.name, 'shift_matched_or_unmatched', 'Matched')
+            else:
+                frappe.db.set_value("Attendance", att.name, 'shift_matched_or_unmatched', 'Unmatched')
+        else:
+            frappe.db.set_value("Attendance", att.name, 'shift_matched_or_unmatched', 'Matched')
+
+        frappe.db.set_value("Attendance",att.name,'miss_punch',self.name)
+        att.miss_punch = self.name
+
+        # Calculate shift hours & status
+        get_shift_hours = frappe.db.get_value('Shift Type', {'name': self.shift}, ['total_shift_hours'])
+        if get_shift_hours:
+            ftr = [3600, 60, 1]
+            total_shift_hours = datetime.strptime(str(get_shift_hours), '%Y-%m-%d %H:%M:%S').time()
+            shift_hr = sum([a*b for a, b in zip(ftr, map(int, str(total_shift_hours).split(':')))])
+            shift_wh = round(shift_hr / 3600, 1)
+            half_wh = round(shift_wh / 2, 1)
+        else:
+            shift_wh = 8.0
+            half_wh = 4.0
+
+        perm_hours = 0
+        perm = frappe.db.get_value("Permission Request", {"name": att.permission, "docstatus": 1}, "permission_hour")
+        if perm:
+            perm_hours = int(perm)
+        effective_wh = total_wh + perm_hours
+
+        if total_wh >= shift_wh:
+            new_status = 'Present'
+        elif total_wh >= half_wh:
+            new_status = 'Present' if effective_wh >= shift_wh else 'Half Day'
+        else:
+            new_status = 'Half Day' if effective_wh >= half_wh else 'Absent'
+
+        # If shift is unmatched with assigned shift, mark absent as per company policy
+        if assigned_shift and assigned_shift != self.shift:
+            new_status = 'Absent'
+
+        frappe.db.set_value("Attendance", att.name, 'status', new_status)
+        frappe.db.set_value("Attendance", att.name, 'docstatus', 1)
+        frappe.db.commit()
             # if att.docstatus==0:
             #     frappe.errprint("Test")
             #     if att.status == 'Present':
@@ -145,30 +192,31 @@ class MissPunchApplication(Document):
         except ValueError as e:
             raise ValueError(f"Invalid time format: {str(e)}")
         working_hours = out_time - in_time
-        ftr = [3600,60,1]
-        hr = sum([a*b for a,b in zip(ftr, map(int,str(working_hours).split(':')))])
-        wh = round(hr/3600,1)
+        if working_hours.total_seconds() < 0:
+            frappe.throw(_("Out Time must be later than In Time."))
+        wh = round(working_hours.total_seconds()/3600,1)
         shift_end_time = frappe.db.get_value('Shift Type',self.shift,'end_time')
-        shift_end_time = pd.to_datetime(str(shift_end_time)).time() 
+        shift_end_time = pd.to_datetime(str(shift_end_time)).time()
         get_date_time = get_datetime(self.out_time)
-        get_date = get_date_time.date()
-        shift_end_datetime = datetime.combine(get_date,shift_end_time)
+        shift_end_date = getdate(self.date)
+        if self.shift in ('2', '3'):
+            shift_end_date = add_days(shift_end_date, 1)
+        shift_end_datetime = datetime.combine(shift_end_date,shift_end_time)
         get_shift_hours = frappe.db.get_value('Shift Type',{'name':self.shift},['total_shift_hours'])
         total_shift_hours = (get_datetime(get_shift_hours)).time()
-        total_working_hours = datetime.strptime(str(working_hours),'%H:%M:%S').time()
+        shift_seconds = (total_shift_hours.hour * 3600) + (total_shift_hours.minute * 60) + total_shift_hours.second
         if shift_end_datetime:
             extra_hours = pd.to_datetime('00:00').time()  
             overtime_hours = 0 
             extra_hours_formatted = "00:00"
             if get_date_time > shift_end_datetime:
-                if total_working_hours > total_shift_hours:
+                if working_hours.total_seconds() > shift_seconds:
                     extra_hours = get_date_time - shift_end_datetime
                     total_seconds = extra_hours.total_seconds()
                     hours = int(total_seconds // 3600)
                     minutes = int((total_seconds % 3600) // 60)
                     extra_hours_formatted = f"{hours:02}:{minutes:02}"
-                    hr = sum([a*b for a,b in zip(ftr, map(int,str(extra_hours).split(':')))])
-                    extras = round(hr/3600,1)
+                    extras = round(total_seconds/3600,1)
                     if extras > 1:
                         overtime_hours = math.floor(extras * 2) / 2
                     frappe.errprint(extras)
@@ -223,6 +271,13 @@ class MissPunchApplication(Document):
                 
 
 @frappe.whitelist()
+def apply_miss_punch(name):
+    doc = frappe.get_doc("Miss Punch Application", name)
+    doc.apply_miss_punch_to_attendance()
+    frappe.db.commit()
+    return "ok"
+
+@frappe.whitelist()
 def update_approval_role(workflow_state,name):
     if workflow_state == 'HOD Pending':
         frappe.db.set_value('Miss Punch Application',{'name':name}, 'approver_role', 'HOD')
@@ -236,6 +291,11 @@ def update_approval_role(workflow_state,name):
         frappe.db.set_value('Miss Punch Application',{'name':name}, 'approver_role', 'MD')
     elif workflow_state in ['Approved', 'Rejected']:
         frappe.db.set_value('Miss Punch Application',{'name':name}, 'approved_by', frappe.session.user)
+        if workflow_state == 'Approved':
+            apply_miss_punch(name)
+        elif workflow_state == 'Rejected':
+            doc = frappe.get_doc("Miss Punch Application", name)
+            doc.revert_miss_punch_from_attendance()
     return "ok"    
     
     

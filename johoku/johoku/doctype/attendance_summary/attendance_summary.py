@@ -17,8 +17,64 @@ def get_data_system(emp, from_date, to_date):
     no_of_days = date_diff(add_days(to_date, 1), from_date)
     dates = [add_days(from_date, i) for i in range(no_of_days)]
 
-    emp_details = frappe.db.get_value('Employee', emp, ['employee_name', 'department'])
-    data = "<table class='table table-bordered=1'>"	
+    emp_details = frappe.db.get_value('Employee', emp, ['employee_name', 'department', 'employment_type', 'holiday_list', 'date_of_joining', 'relieving_date'])
+    employment_type = emp_details[2] if len(emp_details) > 2 else None
+    holiday_list = emp_details[3] if len(emp_details) > 3 else None
+    doj = emp_details[4] if len(emp_details) > 4 else None
+    relieving_date = emp_details[5] if len(emp_details) > 5 else None
+
+    # Fetch all attendance records in one query
+    attendance_records = frappe.db.sql("""
+        SELECT attendance_date, in_time, out_time, shift, status, leave_type,
+               working_total_hours, on_duty_application, late_entry_time,
+               early_out_time, over_time_hours, permission, leave_application, late_entry
+        FROM `tabAttendance`
+        WHERE employee = %s AND attendance_date >= %s AND attendance_date <= %s AND docstatus != 2
+    """, (emp, from_date, to_date), as_dict=True)
+
+    attendance_map = {att.attendance_date.strftime('%Y-%m-%d') if hasattr(att.attendance_date, 'strftime') else str(att.attendance_date): att for att in attendance_records}
+
+    # Fetch all shift assignments in one query
+    shift_assignments = frappe.db.sql("""
+        SELECT start_date, end_date, shift_type
+        FROM `tabShift Assignment`
+        WHERE employee = %s AND docstatus = 1 AND start_date <= %s AND end_date >= %s
+    """, (emp, to_date, from_date), as_dict=True)
+
+    shift_map = {}
+    for sa in shift_assignments:
+        sa_start = datetime.strptime(sa.start_date, '%Y-%m-%d').date() if isinstance(sa.start_date, str) else sa.start_date
+        sa_end = datetime.strptime(sa.end_date, '%Y-%m-%d').date() if isinstance(sa.end_date, str) else sa.end_date
+        current_date = datetime.strptime(from_date, '%Y-%m-%d').date() if isinstance(from_date, str) else from_date
+        end_date_obj = datetime.strptime(to_date, '%Y-%m-%d').date() if isinstance(to_date, str) else to_date
+        while current_date <= end_date_obj:
+            if sa_start <= current_date <= sa_end:
+                shift_map[current_date.strftime('%Y-%m-%d')] = sa.shift_type
+            current_date = add_days(current_date, 1)
+
+    # Fetch all overtime records in one query
+    overtime_records = frappe.db.sql("""
+        SELECT ot_from_date, permitted_overtime_hours
+        FROM `tabOvertime List`
+        WHERE employee = %s AND ot_from_date >= %s AND ot_from_date <= %s AND docstatus = 1
+    """, (emp, from_date, to_date), as_dict=True)
+
+    ot_map = {ot.ot_from_date.strftime('%Y-%m-%d') if hasattr(ot.ot_from_date, 'strftime') else str(ot.ot_from_date): float(ot.permitted_overtime_hours) for ot in overtime_records}
+
+    # Fetch all holidays in one query
+    holidays = {}
+    if holiday_list:
+        holiday_data = frappe.db.sql("""
+            SELECT holiday_date, weekly_off, description
+            FROM `tabHoliday`
+            WHERE parent = %s AND holiday_date >= %s AND holiday_date <= %s
+        """, (holiday_list, from_date, to_date), as_dict=True)
+        holidays = {h.holiday_date.strftime('%Y-%m-%d') if hasattr(h.holiday_date, 'strftime') else str(h.holiday_date): h for h in holiday_data}
+        frappe.log_error(f"Fetched {len(holidays)} holidays for {emp} from {from_date} to {to_date}")
+    else:
+        frappe.log_error(f"No holiday_list for employee {emp}")
+
+    data = "<table class='table table-bordered=1'>"
     data += "<tr><td style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>ID</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;' colspan=3><b><center>%s</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>Name</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;' colspan=3><b><center>%s</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>Dept</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;' colspan=2><b><center>%s</b></center></b></tr>" % (emp, emp_details[0], emp_details[1])
     data += "<tr><td style='border: 1px solid black;' colspan=11><b><center>Attendance</b></center></td><tr>"
     data += "<tr><td style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>Date</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>Day</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>Working</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>In Time</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>Out Time</b></center></b><td colspan=2 style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>Shift</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>Status</b></center></b><td style='border: 1px solid black;background-color:#17479E;color:white;'><b><center>Working Hours</b></center></b></td><td style='border: 1px solid black;background-color:#17479E;color:white;font-weight:bold;text-align:center;'>Assigned Shift</td><td style='border: 1px solid black;background-color:#17479E;color:white;font-weight:bold;text-align:center;'>OT</td></tr>"
@@ -27,37 +83,26 @@ def get_data_system(emp, from_date, to_date):
         dt = datetime.strptime(date, '%Y-%m-%d')
         d = dt.strftime('%d-%b')
         day = datetime.date(dt).strftime('%a')
-        assigned_shift = frappe.db.get_value(
-            "Shift Assignment",
-            {
-                "employee": emp,
-                "start_date": ("<=", date),
-                "end_date": (">=", date),
-                "docstatus": 1
-            },
-            "shift_type"
-        ) or ""
-        permitted_ot_hours = frappe.db.get_value("Overtime List",{"employee": emp,"ot_from_date": date,"docstatus": 1},"permitted_overtime_hours")
-        if permitted_ot_hours:
-            ot =permitted_ot_hours
-        else :
-            ot = "0.000"
-        total_ot_hours += float(ot)        
-        if frappe.db.exists('Attendance', {'employee': emp, "attendance_date": date, 'docstatus': ('!=', '2')}):
-            
-            att = frappe.get_doc("Attendance",{'attendance_date':date,'employee':emp,'docstatus':('!=','2')})
-            
-            in_time = att.in_time 
-            out_time = att.out_time 
-            shift = att.shift 
+        assigned_shift = shift_map.get(date.strftime('%Y-%m-%d') if hasattr(date, 'strftime') else date, "")
+        date_str = date.strftime('%Y-%m-%d') if hasattr(date, 'strftime') else date
+        permitted_ot_hours = ot_map.get(date_str, 0)
+        ot = f"{permitted_ot_hours:.3f}" if permitted_ot_hours else "0.000"
+        total_ot_hours += float(ot)
+
+        att = attendance_map.get(date_str)
+        if att:
+            # Debug log for attendance data
+            if not att.in_time and not att.out_time:
+                frappe.log_error(f"Attendance record {att.name} for {date_str} has no in_time/out_time")
+            in_time = att.in_time
+            out_time = att.out_time
+            shift = att.shift
             status = att.status
-            leave_type= att.leave_type
-            twh=att.working_total_hours 
             leave_type = att.leave_type
+            twh = att.working_total_hours
             od = att.on_duty_application
             late = att.late_entry_time
             early = att.early_out_time
-            # early = att.custom_early_out_time
             if leave_type :
                 if leave_type =="Bereavement leave":
                     leave = "BL"
@@ -87,22 +132,38 @@ def get_data_system(emp, from_date, to_date):
                     leave = "SBL"
             else:
                 leave = "LOP"
-            custom_extra_hours = att.over_time_hours 
-            # custom_overtime_hours = att.custom_ot_hours 
-            holiday = check_holiday(date ,emp)
-            if holiday[0]:
+            custom_extra_hours = att.over_time_hours
+            # custom_overtime_hours = att.custom_ot_hours
+            holiday = holidays.get(date_str)
+            holiday_status, holiday_desc = '', ''
+            if holiday:
+                if relieving_date and holiday.holiday_date >= relieving_date:
+                    holiday_status = "L"
+                    holiday_desc = "Left"
+                elif doj and doj <= holiday.holiday_date:
+                    if holiday.weekly_off == 1:
+                        holiday_status = "WW"
+                        holiday_desc = "Weekly Off"
+                    else:
+                        holiday_status = "HH"
+                        holiday_desc = holiday.description
+                else:
+                    holiday_status = 'NJ'
+                    holiday_desc = "Not Joined"
+
+            if holiday_status:
                 if status == "Holiday":
-                    data += "<tr><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td colspan=2 style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;color:#800080'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td></tr>" % (d, day,holiday[0],'','','',status or '', '',assigned_shift,ot)
+                    data += "<tr><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td colspan=2 style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;color:#800080'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td></tr>" % (d, day,holiday_status,'','','',status or '', '',assigned_shift,ot)
                 elif in_time or out_time:
-                    if frappe.db.get_value("Employee",{"name":emp},["employment_type"]) == "Agency":
+                    if employment_type == "Agency":
                         data += "<tr><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td colspan=2 style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;color:#800080'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td></tr>" % (d,day,"W", format_datetime(in_time) or '', format_datetime(out_time) or '', shift or '', status or '', '',assigned_shift,ot)
                     else:
-                        data += "<tr><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td colspan=2 style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;color:#800080'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td></tr>" % (d, day,holiday[0], format_datetime(in_time) or '', format_datetime(out_time) or '', shift or '', holiday[1] or '', '',assigned_shift,ot)
+                        data += "<tr><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td colspan=2 style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;color:#800080'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td></tr>" % (d, day,holiday_status, format_datetime(in_time) or '', format_datetime(out_time) or '', shift or '', holiday_desc or '', '',assigned_shift,ot)
                 else:
-                    if frappe.db.get_value("Employee",{"name":emp},["employment_type"]) == "Agency":
+                    if employment_type == "Agency":
                         data += "<tr><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td colspan=2 style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;color:#800080'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td></tr>" %  (d,day,"W",'','','',status or '','',assigned_shift,ot)
                     else:
-                        data += "<tr><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td colspan=2 style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;color:#800080'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td></tr>" %  (d,day,holiday[0],'','','',holiday[1],'',assigned_shift,ot)
+                        data += "<tr><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td colspan=2 style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;color:#800080'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td></tr>" %  (d,day,holiday_status,'','','',holiday_desc,'',assigned_shift,ot)
             else:
                 if status == "On Leave":
                     data += "<tr><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td colspan=2 style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;color:#964B00'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td></tr>" % (d, day, "L" , format_datetime(in_time) or '', format_datetime(out_time) or '', shift or '',leave, twh or ' ',assigned_shift,ot)
@@ -242,30 +303,19 @@ def get_data_system(emp, from_date, to_date):
                         data += "<tr><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td colspan=2 style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;color:#6b8855'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td><td style='border: 1px solid black;'><center>%s</center></td></tr>" % (d, day, "W", format_datetime(in_time) or '', format_datetime(out_time) or '', shift or '', status,twh or '',assigned_shift,ot)
 
         else:
-            # att=frappe.db.exists('Attendance', {'employee': emp, "attendance_date": date, 'docstatus': ('!=', '2')})
-            holiday_list = frappe.db.get_value('Employee', {'name': emp}, 'holiday_list')
-            holiday = frappe.db.sql("""
-                SELECT `tabHoliday`.holiday_date, `tabHoliday`.weekly_off, `tabHoliday`.description
-                FROM `tabHoliday List`
-                LEFT JOIN `tabHoliday` ON `tabHoliday`.parent = `tabHoliday List`.name
-                WHERE `tabHoliday List`.name = %s AND holiday_date = %s
-            """, (holiday_list, date), as_dict=True)
-
-            doj = frappe.db.get_value("Employee", {'name': emp}, "date_of_joining")
+            holiday = holidays.get(date_str)
             status, desc = '', ''
-            relieving_date = frappe.db.get_value('Employee',{'name':emp},'relieving_date')
             if holiday:
-                if relieving_date and holiday[0].holiday_date >= relieving_date:
+                if relieving_date and holiday.holiday_date >= relieving_date:
                     status ="L"
                     desc="Left"
-
-                elif doj <= holiday[0].holiday_date:
-                    if holiday[0].weekly_off == 1:
+                elif doj and doj <= holiday.holiday_date:
+                    if holiday.weekly_off == 1:
                         status = "WW"
                         desc = "Weekly Off"
                     else:
                         status = "HH"
-                        desc = holiday[0].description
+                        desc = holiday.description
                 else:
                     status = 'NJ'
                     desc = "Not Joined"

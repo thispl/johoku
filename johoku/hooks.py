@@ -103,8 +103,8 @@ override_doctype_class = {
 	"Compensatory Leave Request": "johoku.overrides.CustomCompensatoryLeaveRequest",
     "Leave Allocation":"johoku.overrides.CustomLeaveAllocation",
 	"Employee":"johoku.overrides.CustomEmployee",
- 	"Shift Request": "johoku.overrides.CustomShiftRequest"
-
+ 	"Shift Request": "johoku.overrides.CustomShiftRequest",
+	"Prepared Report": "johoku.overrides.CustomPreparedReport"
 }
 
 # Document Events

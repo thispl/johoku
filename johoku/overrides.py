@@ -25,6 +25,7 @@ from frappe.utils import (
 	date_diff,
 	flt,
 	formatdate,
+	get_datetime,
 	get_first_day,
 	getdate,
 	money_in_words,
@@ -252,16 +253,25 @@ class CustomSalarySlip(SalarySlip):
 
 			frappe.delete_doc("Salary Slip", self.name, force=1)
 class CustomEmployeeCheckin(EmployeeCheckin):
+	def before_save(self):
+		if self.time:
+			self.checkin_log_date = get_datetime(self.time).date()
+
 	def after_save(self):
-		get_date = datetime.strptime(str(self.time),'%Y-%m-%d %H:%M:%S').date()
-		self.checkin_log_date = get_date 
+		if self.time:
+			get_date = get_datetime(self.time).date()
+			self.checkin_log_date = get_date
+			self.db_set('checkin_log_date', get_date, update_modified=False)
+
 	def fetch_shift(self):
+		if not self.time:
+			return
+		time_field = get_datetime(self.time)
+		checkin_date = time_field.date()
+		checkin_time = time_field.time()
+
 		# Define shift time ranges
 		if self.log_type == 'IN':
-			if isinstance(self.time, str):
-				time_field = datetime.strptime(self.time, '%Y-%m-%d %H:%M:%S')
-			checkin_date = time_field.date()
-			checkin_time = time_field.time()
 			min_in_time1 = datetime.strptime('07:00', '%H:%M').time()
 			max_in_time1 = datetime.strptime('13:00', '%H:%M').time()
 			min_in_time2 = datetime.strptime('15:00', '%H:%M').time()
@@ -286,13 +296,13 @@ class CustomEmployeeCheckin(EmployeeCheckin):
 					actual_shift_start_time = shift_start_datetime + timedelta(hours=-1)
 					actual_shift_end_time = shift_end_datetime + timedelta(hours=1)
 				elif self.shift == '3':
-					checkin_date = add_days(checkin_date, 1)
-					shift_start_datetime = datetime.combine(checkin_date, shift_start_time)
-					shift_end_datetime = datetime.combine(checkin_date, shift_end_time)
+					checkin_date_3 = getdate(add_days(checkin_date, 1))
+					shift_start_datetime = datetime.combine(checkin_date_3, shift_start_time)
+					shift_end_datetime = datetime.combine(checkin_date_3, shift_end_time)
 					actual_shift_start_time = shift_start_datetime + timedelta(hours=-1)
 					actual_shift_end_time = shift_end_datetime + timedelta(hours=1)
 				elif self.shift == '2':
-					checkin_date_2 = add_days(checkin_date, 1)
+					checkin_date_2 = getdate(add_days(checkin_date, 1))
 					shift_start_datetime = datetime.combine(checkin_date, shift_start_time)
 					shift_end_datetime = datetime.combine(checkin_date_2, shift_end_time)
 					actual_shift_start_time = shift_start_datetime + timedelta(hours=-1)
@@ -303,10 +313,6 @@ class CustomEmployeeCheckin(EmployeeCheckin):
 				self.shift_actual_start = actual_shift_start_time
 				self.shift_actual_end = actual_shift_end_time
 
-		if isinstance(self.time, str):
-			time_field = datetime.strptime(self.time, '%Y-%m-%d %H:%M:%S')
-			checkin_date = time_field.date()
-			checkin_time = time_field.time()
 		check_shift_assignment = frappe.db.exists('Shift Assignment',{'employee':self.employee,'start_date':checkin_date,'docstatus':1})  
 		if check_shift_assignment:
 			get_shift = frappe.get_value('Shift Assignment',{'name':check_shift_assignment},['shift_type'])  
@@ -621,3 +627,13 @@ class CustomShiftRequest(ShiftRequest):
 
         for assignment in linked_assignments:
             frappe.get_doc("Shift Assignment", assignment.name).cancel()
+
+
+from frappe.core.doctype.prepared_report.prepared_report import PreparedReport, run_background
+from frappe.utils.background_jobs import enqueue
+
+class CustomPreparedReport(PreparedReport):
+    def enqueue_report(self):
+        # Enqueue with high priority to 'short' queue so user-facing reports are not blocked behind heavy background jobs on default queue
+        enqueue(run_background, prepared_report=self.name, timeout=6000, queue="short", at_front=True)
+

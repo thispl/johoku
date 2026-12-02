@@ -201,18 +201,21 @@ def push_punch(from_date, to_date):
     attlog = mycursor.fetchall()
     if attlog:
         for a in attlog:
-            url = "http://157.245.101.198/api/method/johoku.biometric_checkin.mark_checkin?employee=%s&time=%s&device_id=%s" % (a['emp_code'],a['punch_time'],a['terminal_alias'])
-            headers = { 'Content-Type': 'application/json','Authorization': 'token b3df19e9615e0dc:b499d47b3041f94'}
-            response = requests.request('GET',url,headers=headers,verify=False)
-            res = json.loads(response.text)
-            if res:
-                if res['message'] == 'Checkin Marked':
+            try:
+                url = "http://157.245.101.198/api/method/johoku.biometric_checkin.mark_checkin?employee=%s&time=%s&device_id=%s" % (a['emp_code'],a['punch_time'],a['terminal_alias'])
+                headers = { 'Content-Type': 'application/json','Authorization': 'token b3df19e9615e0dc:b499d47b3041f94'}
+                response = requests.request('GET',url,headers=headers,timeout=10,verify=False)
+                res = json.loads(response.text)
+                if res and 'message' in res:
+                    marked_val = 1 if res['message'] == 'Checkin Marked' else 2
                     mycursor = mydb.cursor()
-                    sql = "UPDATE iclock_transaction SET checkin_marked = 1 WHERE id = %s " % a['id']
+                    sql = "UPDATE iclock_transaction SET checkin_marked = %s WHERE id = %s" % (marked_val, a['id'])
                     mycursor.execute(sql)
                     mydb.commit()  
-            else:
-                pass
+            except Exception as e:
+                frappe.log_error(title="custom.py push_punch error", message=str(e))
+    if mydb and mydb.is_connected():
+        mydb.close()
     return 'ok' 
 
 

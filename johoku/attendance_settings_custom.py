@@ -12,41 +12,44 @@ from frappe import throw,_
 
 @frappe.whitelist()
 #update the employee checkin from Unregistered employee checkin by clicking process checkin in attendance settings
-def get_urc_to_ec(from_date, to_date):
-    print("HI")
-    urc = frappe.db.sql("""select biometric_pin,biometric_time,log_type,locationdevice_id,name from `tabUnregistered Employee Checkin` where date(biometric_time) between '%s' and '%s'"""%(from_date,to_date),as_dict=True)
+def get_urc_to_ec(from_date, to_date, employee=None):
+    if employee:
+        device_id = frappe.db.get_value('Employee', employee, 'attendance_device_id')
+        pins = [p for p in [employee, device_id] if p]
+        urc = frappe.db.sql("""select biometric_pin, biometric_time, log_type, locationdevice_id, name from `tabUnregistered Employee Checkin` where date(biometric_time) between %s and %s and biometric_pin in %s""", (from_date, to_date, tuple(pins)), as_dict=True)
+    else:
+        urc = frappe.db.sql("""select biometric_pin, biometric_time, log_type, locationdevice_id, name from `tabUnregistered Employee Checkin` where date(biometric_time) between %s and %s""", (from_date, to_date), as_dict=True)
     for uc in urc:
         pin = uc.biometric_pin
         time = uc.biometric_time
         dev = uc.locationdevice_id
         typ = uc.log_type
         nam = uc.name
-        if time != "":
-            if frappe.db.exists('Employee',{'name':pin}):
-                if frappe.db.exists('Employee Checkin',{'name':pin,"time":time}):
-                    print("HI")
-                else:
-                    print("HII")
-                    ec = frappe.new_doc('Employee Checkin')
-                    ec.biometric_pin = pin
-                    ec.employee = frappe.db.get_value('Employee',{'name':pin},['employee_number'])
-                    ec.time = time
-                    ec.device_id = dev
-                    ec.log_type = typ
-                    ec.save(ignore_permissions=True)
+        if time:
+            try:
+                emp = frappe.db.exists('Employee', {'name': pin}) or frappe.db.exists('Employee', {'attendance_device_id': pin})
+                if emp:
+                    if frappe.db.exists('Employee Checkin', {'employee': emp, 'time': time}):
+                        frappe.db.sql("""delete from `tabUnregistered Employee Checkin` where name = %s""", (nam,))
+                    else:
+                        ec = frappe.new_doc('Employee Checkin')
+                        ec.biometric_pin = pin
+                        ec.employee = emp
+                        ec.time = time
+                        ec.device_id = dev
+                        ec.log_type = typ
+                        ec.save(ignore_permissions=True)
+                        frappe.db.sql("""delete from `tabUnregistered Employee Checkin` where name = %s""", (nam,))
                     frappe.db.commit()
-                    print("Created")
-                    attendance = frappe.db.sql(""" delete from `tabUnregistered Employee Checkin` where name = '%s' """%(nam))
-                    print("Deleted")       
-            else:				
-                print("hello")	
+            except Exception as e:
+                frappe.log_error(title="get_urc_to_ec error", message=f"Failed processing {nam} for pin {pin}: {e}")
     return "ok"
 
 
 
 @frappe.whitelist()
 #use to process checkin from frontend
-def push_punch(from_date, to_date):
+def push_punch(from_date, to_date, employee=None):
     from cgi import print_environ
     import mysql.connector
     import requests,json
@@ -66,23 +69,33 @@ def push_punch(from_date, to_date):
     # pre_date = add_days(from_date(),-1)  
 
     mycursor = mydb.cursor(dictionary=True)
-    query = "SELECT  * FROM iclock_transaction where date(punch_time) between '%s' and '%s' "%(from_date,to_date)
-    mycursor.execute(query)
+    if employee:
+        device_id = frappe.db.get_value('Employee', employee, 'attendance_device_id')
+        codes = [c for c in [employee, device_id] if c]
+        format_strings = ','.join(['%s'] * len(codes))
+        query = f"SELECT * FROM iclock_transaction where date(punch_time) between %s and %s and emp_code in ({format_strings})"
+        mycursor.execute(query, tuple([from_date, to_date] + codes))
+    else:
+        query = "SELECT * FROM iclock_transaction where date(punch_time) between %s and %s"
+        mycursor.execute(query, (from_date, to_date))
     attlog = mycursor.fetchall()
     if attlog:
         for a in attlog:
-            url = "http://157.245.101.198/api/method/johoku.biometric_checkin.mark_checkin?employee=%s&time=%s&device_id=%s" % (a['emp_code'],a['punch_time'],a['terminal_alias'])
-            headers = { 'Content-Type': 'application/json','Authorization': 'token b3df19e9615e0dc:b499d47b3041f94'}
-            response = requests.request('GET',url,headers=headers,verify=False)
-            res = json.loads(response.text)
-            if res:
-                if res['message'] == 'Checkin Marked':
+            try:
+                url = "http://157.245.101.198/api/method/johoku.biometric_checkin.mark_checkin?employee=%s&time=%s&device_id=%s" % (a['emp_code'],a['punch_time'],a['terminal_alias'])
+                headers = { 'Content-Type': 'application/json','Authorization': 'token b3df19e9615e0dc:b499d47b3041f94'}
+                response = requests.request('GET',url,headers=headers,timeout=10,verify=False)
+                res = json.loads(response.text)
+                if res and 'message' in res:
+                    marked_val = 1 if res['message'] == 'Checkin Marked' else 2
                     mycursor = mydb.cursor()
-                    sql = "UPDATE iclock_transaction SET checkin_marked = 1 WHERE id = %s " % a['id']
+                    sql = "UPDATE iclock_transaction SET checkin_marked = %s WHERE id = %s" % (marked_val, a['id'])
                     mycursor.execute(sql)
                     mydb.commit()  
-            else:
-                pass
+            except Exception as e:
+                frappe.log_error(title="attendance_settings_custom push_punch error", message=str(e))
+    if mydb and mydb.is_connected():
+        mydb.close()
     return 'ok' 
 
 
